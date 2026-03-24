@@ -7,40 +7,27 @@ from sqlglot.expressions import Identifier
 
 def load_mapping(map_file_path, reverse=False):
     """Loads the JSON mapping and optionally reverses it for unmasking."""
-    try:
-        with open(map_file_path, 'r') as f:
-            mapping = json.load(f)
-            
-        # Ensure all keys are lowercase for case-insensitive matching
-        if reverse:
-            return {str(v).lower(): str(k) for k, v in mapping.items()}
-        else:
-            return {str(k).lower(): str(v) for k, v in mapping.items()}
-            
-    except FileNotFoundError:
-        print(f"Error: Mapping file '{map_file_path}' not found.", file=sys.stderr)
-        sys.exit(1)
-    except json.JSONDecodeError:
-        print(f"Error: '{map_file_path}' is not a valid JSON file.", file=sys.stderr)
-        sys.exit(1)
+    with open(map_file_path, 'r') as f:
+        mapping = json.load(f)
+        
+    # Ensure all keys are lowercase for case-insensitive matching
+    if reverse:
+        return {str(v).lower(): str(k) for k, v in mapping.items()}
+    else:
+        return {str(k).lower(): str(v) for k, v in mapping.items()}
 
 def generate_blank_mapping(sql_content, dialect=None):
     """Scrapes the SQL AST for all unique identifiers to create a blank JSON template."""
     unique_identifiers = set()
-    try:
-        statements = sqlglot.parse(sql_content, read=dialect)
-        for stmt in statements:
-            if stmt:
-                # Recursively find all Identifier nodes in the AST
-                for node in stmt.find_all(Identifier):
-                    unique_identifiers.add(node.this.lower())
-                    
-        # Create a dictionary with empty strings as values
-        return {name: "" for name in sorted(unique_identifiers)}
-        
-    except sqlglot.errors.ParseError as e:
-        print(f"SQL Parsing Error during scraping: {e}", file=sys.stderr)
-        sys.exit(1)
+    statements = sqlglot.parse(sql_content, read=dialect)
+    for stmt in statements:
+        if stmt:
+            # Recursively find all Identifier nodes in the AST
+            for node in stmt.find_all(Identifier):
+                unique_identifiers.add(node.this.lower())
+                
+    # Create a dictionary with empty strings as values
+    return {name: "" for name in sorted(unique_identifiers)}
 
 def mask_sql(sql_content, active_map, dialect=None):
     """Parses SQL into an AST, transforms identifiers, and outputs the new SQL."""
@@ -56,20 +43,15 @@ def mask_sql(sql_content, active_map, dialect=None):
                 
         return node
 
-    try:
-        statements = sqlglot.parse(sql_content, read=dialect)
-        transformed_statements = []
-        
-        for stmt in statements:
-            if stmt:
-                transformed_stmt = stmt.transform(transform_node)
-                transformed_statements.append(transformed_stmt.sql(dialect=dialect))
-                
-        return ";\n\n".join(transformed_statements) + ";"
-        
-    except sqlglot.errors.ParseError as e:
-        print(f"SQL Parsing Error: {e}", file=sys.stderr)
-        sys.exit(1)
+    statements = sqlglot.parse(sql_content, read=dialect)
+    transformed_statements = []
+    
+    for stmt in statements:
+        if stmt:
+            transformed_stmt = stmt.transform(transform_node)
+            transformed_statements.append(transformed_stmt.sql(dialect=dialect))
+            
+    return ";\n\n".join(transformed_statements) + ";"
 
 def main():
     parser = argparse.ArgumentParser(description="2-Way SQL Obfuscator and Mapping Generator.")
@@ -96,16 +78,20 @@ def main():
         sys.exit(1)
 
     # ACTION 1: Generate Blank Mapping
-    if args.generate_mapping:
-        mapping_dict = generate_blank_mapping(sql_content, dialect=args.dialect)
-        
-        # Determine output filename for the JSON map
-        output_file = args.output if args.output else (args.map_file if args.map_file else "blank_mapping.json")
-        
-        with open(output_file, 'w') as f:
-            json.dump(mapping_dict, f, indent=4)
-        print(f"Success: Blank mapping template with {len(mapping_dict)} identifiers saved to '{output_file}'")
-        sys.exit(0)
+    if args.map:
+        try:
+            mapping_dict = generate_blank_mapping(sql_content, dialect=args.dialect)
+            
+            # Determine output filename for the JSON map
+            output_file = args.output if args.output else (args.map_file if args.map_file else "blank_mapping.json")
+            
+            with open(output_file, 'w') as f:
+                json.dump(mapping_dict, f, indent=4)
+            print(f"Success: Blank mapping template with {len(mapping_dict)} identifiers saved to '{output_file}'")
+            sys.exit(0)
+        except sqlglot.errors.ParseError as e:
+            print(f"SQL Parsing Error during scraping: {e}", file=sys.stderr)
+            sys.exit(1)
 
     # ACTION 2 & 3: Masking or Unmasking
     if not args.map_file:
@@ -121,12 +107,23 @@ def main():
         new_filename = f"{prefix}{name}{ext}"
         args.output = os.path.join(input_dir, new_filename) if input_dir else new_filename
 
-    active_map = load_mapping(args.map_file, reverse=args.unmask)
-    processed_sql = mask_sql(sql_content, active_map, dialect=args.dialect)
+    try:
+        active_map = load_mapping(args.map_file, reverse=args.unmask)
+        processed_sql = mask_sql(sql_content, active_map, dialect=args.dialect)
 
-    with open(args.output, 'w') as f:
-        f.write(processed_sql)
-    print(f"Success: Processed SQL saved to '{args.output}'")
+        with open(args.output, 'w') as f:
+            f.write(processed_sql)
+        print(f"Success: Processed SQL saved to '{args.output}'")
+    except FileNotFoundError:
+        print(f"Error: Mapping file '{args.map_file}' not found.", file=sys.stderr)
+        sys.exit(1)
+    except json.JSONDecodeError:
+        print(f"Error: '{args.map_file}' is not a valid JSON file.", file=sys.stderr)
+        sys.exit(1)
+    except sqlglot.errors.ParseError as e:
+        print(f"SQL Parsing Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
