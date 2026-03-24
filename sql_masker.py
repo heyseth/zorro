@@ -15,6 +15,22 @@ try:
 except ImportError:
     HAS_LOCAL_LLM = False
 
+PROMPT_TEMPLATE = (
+    "You are a SQL schema anonymizer. I will provide a JSON object where keys are original SQL identifiers "
+    "and values are empty strings. Your task is to return the SAME JSON object, but fill in the values "
+    "with COMPLETELY DIFFERENT, generic business names.\n\n"
+    "STRICT RULES:\n"
+    "1. KEEP THE KEYS EXACTLY THE SAME.\n"
+    "2. DO NOT use the original name or ANY part of it (even with a prefix) in the new value.\n"
+    "   - BAD: 'user_id' -> 'attr_user_id' (Lazy!)\n"
+    "   - GOOD: 'user_id' -> 'ref_customer_entity'\n"
+    "3. Use business-plausible synonyms (e.g., 'event_type' -> 'classification', 'email' -> 'contact_point').\n"
+    "4. Table names should be generic (e.g., 'upstream_source_1', 'internal_log_B').\n"
+    "5. Use prefixes: 'ref_' (IDs), 'val_' (metrics), 'attr_' (labels), 'ts_' (timestamps).\n"
+    "6. Output ONLY the complete JSON object, no other text.\n\n"
+    "Input Identifiers:\n{json_input}"
+)
+
 def load_mapping(map_file_path, reverse=False):
     """Loads the JSON mapping and optionally reverses it for unmasking."""
     with open(map_file_path, 'r') as f:
@@ -41,21 +57,7 @@ def generate_blank_mapping(sql_content, dialect=None):
 
 def get_llm_suggestions_remote(mapping_dict, model="qwen3.5:9b", url="http://localhost:11434/api/generate"):
     """Feeds the blank mapping to a remote LLM API (Ollama or OpenAI compatible)."""
-    prompt = (
-        "You are a SQL schema anonymizer. I will provide a JSON object where keys are original SQL identifiers "
-        "and values are empty strings. Your task is to return the SAME JSON object, but fill in the values "
-        "with COMPLETELY DIFFERENT, generic business names.\n\n"
-        "STRICT RULES:\n"
-        "1. KEEP THE KEYS EXACTLY THE SAME.\n"
-        "2. DO NOT use the original name or ANY part of it (even with a prefix) in the new value.\n"
-        "   - BAD: 'user_id' -> 'attr_user_id' (Lazy!)\n"
-        "   - GOOD: 'user_id' -> 'ref_customer_entity'\n"
-        "3. Use business-plausible synonyms (e.g., 'event_type' -> 'classification', 'email' -> 'contact_point').\n"
-        "4. Table names should be generic (e.g., 'upstream_source_1', 'internal_log_B').\n"
-        "5. Use prefixes: 'ref_' (IDs), 'val_' (metrics), 'attr_' (labels), 'ts_' (timestamps).\n"
-        "6. Output ONLY the complete JSON object, no other text.\n\n"
-        "Input Identifiers:\n" + json.dumps(mapping_dict, indent=2)
-    )
+    prompt = PROMPT_TEMPLATE.format(json_input=json.dumps(mapping_dict, indent=2))
     
     is_ollama = "/api/generate" in url
     payload = {
@@ -104,26 +106,12 @@ def get_llm_suggestions_local(mapping_dict, repo_id="unsloth/Qwen3.5-9B-GGUF", f
             with contextlib.redirect_stderr(fnull):
                 llm = Llama(
                     model_path=model_path, 
-                    n_ctx=4096,         # Increased to 4k for better capacity
+                    n_ctx=16384,
                     n_threads=None,     # Auto-detect CPU threads
                     verbose=False
                 )
         
-        prompt = (
-            "You are a SQL schema anonymizer. I will provide a JSON object where keys are original SQL identifiers "
-            "and values are empty strings. Your task is to return the SAME JSON object, but fill in the values "
-            "with COMPLETELY DIFFERENT, generic business names.\n\n"
-            "STRICT RULES:\n"
-            "1. KEEP THE KEYS EXACTLY THE SAME.\n"
-            "2. DO NOT use the original name or ANY part of it (even with a prefix) in the new value.\n"
-            "   - BAD: 'user_id' -> 'attr_user_id' (Lazy!)\n"
-            "   - GOOD: 'user_id' -> 'ref_customer_entity'\n"
-            "3. Use business-plausible synonyms (e.g., 'event_type' -> 'classification', 'email' -> 'contact_point').\n"
-            "4. Table names should be generic (e.g., 'upstream_source_1', 'internal_log_B').\n"
-            "5. Use prefixes: 'ref_' (IDs), 'val_' (metrics), 'attr_' (labels), 'ts_' (timestamps).\n"
-            "6. Output ONLY the complete JSON object, no other text.\n\n"
-            f"Input Identifiers: {json.dumps(mapping_dict)}"
-        )
+        prompt = PROMPT_TEMPLATE.format(json_input=json.dumps(mapping_dict))
         
         response = llm.create_chat_completion(
             messages=[
