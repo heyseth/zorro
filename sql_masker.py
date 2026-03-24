@@ -144,7 +144,7 @@ def get_llm_suggestions_local(mapping_dict, repo_id="unsloth/Qwen3.5-9B-GGUF", f
         print(f"Warning: Local LLM failed: {e}", file=sys.stderr)
         return mapping_dict
 
-def mask_sql(sql_content, active_map, dialect=None, pretty=False):
+def mask_sql(sql_content, active_map, dialect=None, pretty=False, tabs=False):
     """Parses SQL into an AST, transforms identifiers, and outputs the new SQL."""
     def transform_node(node):
         # We only care about Identifiers (tables, columns, aliases)
@@ -164,7 +164,10 @@ def mask_sql(sql_content, active_map, dialect=None, pretty=False):
     for stmt in statements:
         if stmt:
             transformed_stmt = stmt.transform(transform_node)
-            transformed_statements.append(transformed_stmt.sql(dialect=dialect, pretty=pretty))
+            sql = transformed_stmt.sql(dialect=dialect, pretty=pretty)
+            if pretty and tabs:
+                sql = re.sub(r'^(  )+', lambda m: '\t' * (len(m.group(0)) // 2), sql, flags=re.MULTILINE)
+            transformed_statements.append(sql)
             
     return ";\n\n".join(transformed_statements) + ";"
 
@@ -222,7 +225,7 @@ def main():
             mapping_dict = generate_blank_mapping(sql_content, dialect=args.dialect)
             
             # Determine output filename for the JSON map
-            output_file = args.output if args.output else (args.map_file if args.map_file else "blank_mapping.json")
+            output_file = args.output if args.output else (args.map_file if args.map_file else "mapping.json")
             
             # First, save the blank template just in case
             with open(output_file, 'w') as f:

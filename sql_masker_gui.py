@@ -171,8 +171,31 @@ class SQLMaskerGUI:
         text.bind("<<Modified>>", lambda e: self.on_text_modified(side_id))
         text.bind("<FocusIn>", lambda e: self.set_last_focused(side_id))
         
+        # Word navigation and deletion
+        text.bind("<Control-BackSpace>", self.ctrl_backspace)
+        text.bind("<Control-Left>", lambda e: self.skip_word(e, -1))
+        text.bind("<Control-Right>", lambda e: self.skip_word(e, 1))
+        
         frame.text = text
         return frame
+
+    def ctrl_backspace(self, event):
+        widget = event.widget
+        if widget.tag_ranges("sel"):
+            widget.delete("sel.first", "sel.last")
+        else:
+            widget.delete("insert -1c wordstart", "insert")
+        return "break"
+
+    def skip_word(self, event, direction):
+        widget = event.widget
+        if direction == -1:
+            widget.mark_set("insert", "insert -1c wordstart")
+        else:
+            # wordend moves to the end of the current word
+            # we then move one char forward to be at the start of the next (or after space)
+            widget.mark_set("insert", "insert wordend +1c")
+        return "break"
 
     def setup_tags(self, text_widget):
         for token, color in TOKEN_COLORS.items():
@@ -253,7 +276,7 @@ class SQLMaskerGUI:
         try:
             dialect = self.dialect_var.get()
             if dialect == "None": dialect = None
-            formatted = sql_masker.mask_sql(content, {}, dialect=dialect, pretty=True)
+            formatted = sql_masker.mask_sql(content, {}, dialect=dialect, pretty=True, tabs=True)
             self.is_syncing = True
             widget.delete("1.0", tk.END)
             widget.insert("1.0", formatted)
@@ -294,7 +317,7 @@ class SQLMaskerGUI:
             if is_sql:
                 dialect = self.dialect_var.get()
                 if dialect == "None": dialect = None
-                processed = sql_masker.mask_sql(content, active_map, dialect=dialect, pretty=True)
+                processed = sql_masker.mask_sql(content, active_map, dialect=dialect, pretty=True, tabs=True)
             else:
                 processed = sql_masker.simple_replace(content, active_map)
             
