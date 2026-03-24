@@ -16,19 +16,18 @@ except ImportError:
     HAS_LOCAL_LLM = False
 
 PROMPT_TEMPLATE = (
-    "You are a SQL schema anonymizer. I will provide a JSON object where keys are original SQL identifiers "
-    "and values are empty strings. Your task is to return the SAME JSON object, but fill in the values "
-    "with COMPLETELY DIFFERENT, generic business names.\n\n"
+    "You are a SQL schema anonymizer. I will give you a JSON array of SQL identifier names.\n"
+    "Return a single JSON object that maps each identifier to a COMPLETELY DIFFERENT, generic business name.\n\n"
     "STRICT RULES:\n"
-    "1. KEEP THE KEYS EXACTLY THE SAME.\n"
-    "2. DO NOT use the original name or ANY part of it (even with a prefix) in the new value.\n"
-    "   - BAD: 'user_id' -> 'attr_user_id' (Lazy!)\n"
+    "1. Every identifier in the input array must appear as a key in your output object.\n"
+    "2. DO NOT use the original name or ANY part of it in the new value.\n"
+    "   - BAD: 'user_id' -> 'attr_user_id' (contains original word)\n"
     "   - GOOD: 'user_id' -> 'ref_customer_entity'\n"
     "3. Use business-plausible synonyms (e.g., 'event_type' -> 'classification', 'email' -> 'contact_point').\n"
-    "4. Table names should be generic (e.g., 'upstream_source_1', 'internal_log_B').\n"
-    "5. Use prefixes: 'ref_' (IDs), 'val_' (metrics), 'attr_' (labels), 'ts_' (timestamps).\n"
-    "6. Output ONLY the complete JSON object, no other text.\n\n"
-    "Input Identifiers:\n{json_input}"
+    "4. Table names should be generic (e.g., 'upstream_source_1', 'internal_log_b').\n"
+    "5. Use prefixes: 'ref_' (IDs/foreign keys), 'val_' (metrics/amounts), 'attr_' (labels/flags), 'ts_' (timestamps).\n"
+    "6. Output ONLY the JSON object, no explanation or other text.\n\n"
+    "Input identifiers:\n{json_input}"
 )
 
 def load_mapping(map_file_path, reverse=False):
@@ -57,32 +56,43 @@ def generate_blank_mapping(sql_content, dialect=None):
 
 def get_llm_suggestions_remote(mapping_dict, model="qwen3.5:9b", url="http://localhost:11434/api/generate"):
     """Feeds the blank mapping to a remote LLM API (Ollama or OpenAI compatible)."""
-    prompt = PROMPT_TEMPLATE.format(json_input=json.dumps(mapping_dict, indent=2))
+    prompt = PROMPT_TEMPLATE.format(json_input=json.dumps(list(mapping_dict.keys()), indent=2))
     
     is_ollama = "/api/generate" in url
     payload = {
         "model": model,
         "prompt": prompt if is_ollama else None,
         "stream": False,
-        "format": "json" if is_ollama else None
+        "format": "json" if is_ollama else None,
+        "options": {"num_predict": 8192} if is_ollama else None,
     }
-    
+
     if not is_ollama:
         payload.update({
             "messages": [{"role": "user", "content": prompt}],
-            "response_format": {"type": "json_object"}
+            "response_format": {"type": "json_object"},
+            "max_tokens": 8192,
         })
 
+    # Remove None-valued keys so they don't confuse the API
+    payload = {k: v for k, v in payload.items() if v is not None}
+
+    llm_output = ""
     try:
-        response = requests.post(url, json=payload, timeout=120)
+        response = requests.post(url, json=payload, timeout=300)
         response.raise_for_status()
         result = response.json()
         llm_output = result.get("response", "") if is_ollama else result.get("choices", [{}])[0].get("message", {}).get("content", "")
-        
+
         json_match = re.search(r'\{.*\}', llm_output, re.DOTALL)
-        if json_match: llm_output = json_match.group(0)
-            
+        if json_match:
+            llm_output = json_match.group(0)
+
         return json.loads(llm_output)
+    except json.JSONDecodeError as e:
+        print(f"Warning: Remote LLM returned invalid JSON: {e}", file=sys.stderr)
+        print(f"Raw output was: {llm_output[:500]}...", file=sys.stderr)
+        return mapping_dict
     except Exception as e:
         print(f"Warning: Failed to get remote LLM suggestions: {e}", file=sys.stderr)
         return mapping_dict
@@ -105,24 +115,31 @@ def get_llm_suggestions_local(mapping_dict, repo_id="unsloth/Qwen3.5-9B-GGUF", f
         with open(os.devnull, 'w') as fnull:
             with contextlib.redirect_stderr(fnull):
                 llm = Llama(
-                    model_path=model_path, 
-                    n_ctx=16384,
+                    model_path=model_path,
+                    n_ctx=32768,
                     n_threads=None,     # Auto-detect CPU threads
                     verbose=False
                 )
-        
-        prompt = PROMPT_TEMPLATE.format(json_input=json.dumps(mapping_dict))
-        
+
+        prompt = PROMPT_TEMPLATE.format(json_input=json.dumps(list(mapping_dict.keys())))
+
         response = llm.create_chat_completion(
             messages=[
                 {"role": "system", "content": "You are a helpful assistant that outputs ONLY valid JSON."},
                 {"role": "user", "content": prompt}
             ],
-            response_format={"type": "json_object"}
+            max_tokens=8192
         )
-        
+
         llm_output = response["choices"][0]["message"]["content"]
+        json_match = re.search(r'\{.*\}', llm_output, re.DOTALL)
+        if json_match:
+            llm_output = json_match.group(0)
         return json.loads(llm_output)
+    except json.JSONDecodeError as e:
+        print(f"Warning: Local LLM returned invalid JSON: {e}", file=sys.stderr)
+        print(f"Raw output was: {llm_output[:500]}...", file=sys.stderr)
+        return mapping_dict
     except Exception as e:
         print(f"Warning: Local LLM failed: {e}", file=sys.stderr)
         return mapping_dict
