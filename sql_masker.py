@@ -78,17 +78,29 @@ def get_llm_suggestions_remote(mapping_dict, model="qwen3.5:9b", url="http://loc
         print(f"Warning: Failed to get remote LLM suggestions: {e}", file=sys.stderr)
         return mapping_dict
 
-def get_llm_suggestions_local(mapping_dict, repo_id="Qwen/Qwen3.5-9B-GGUF", filename="Qwen3.5-9B-Q4_K_M.gguf"):
+def get_llm_suggestions_local(mapping_dict, repo_id="unsloth/Qwen3.5-9B-GGUF", filename="Qwen3.5-9B-Q4_K_M.gguf"):
     """Downloads (if missing) and runs Qwen 3.5 9B locally using llama-cpp."""
     if not HAS_LOCAL_LLM:
         print("Error: llama-cpp-python or huggingface-hub not installed. Use 'pip install llama-cpp-python huggingface-hub'.", file=sys.stderr)
         return mapping_dict
 
+    # Silence llama-cpp low-level stderr logs
+    import os
+    import contextlib
+    
     try:
         print(f"Loading local model {filename} from {repo_id}...")
         model_path = hf_hub_download(repo_id=repo_id, filename=filename)
         
-        llm = Llama(model_path=model_path, n_ctx=2048, verbose=False)
+        # Use contextlib to swallow the 'n_ctx' warning and other low-level logs
+        with open(os.devnull, 'w') as fnull:
+            with contextlib.redirect_stderr(fnull):
+                llm = Llama(
+                    model_path=model_path, 
+                    n_ctx=4096,         # Increased to 4k for better capacity
+                    n_threads=None,     # Auto-detect CPU threads
+                    verbose=False
+                )
         
         prompt = (
             "You are a SQL schema anonymizer. Generate sanitized, generic names for these SQL identifiers. "
