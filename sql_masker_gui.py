@@ -19,16 +19,16 @@ ACCENT_COLOR = "#007acc"
 
 # --- Syntax Highlighting Colors ---
 TOKEN_COLORS = {
-    Token.Keyword: "#569cd6",        # Blue
+    Token.Keyword: "#569cd6",
     Token.Keyword.Reserved: "#569cd6",
     Token.Keyword.Declaration: "#569cd6",
-    Token.Name: "#9cdcfe",           # Light Blue
-    Token.Name.Builtin: "#dcdcaa",   # Yellow (Functions)
+    Token.Name: "#9cdcfe",
+    Token.Name.Builtin: "#dcdcaa",
     Token.Name.Function: "#dcdcaa",
     Token.Name.Variable: "#9cdcfe",
-    Token.Literal.String: "#ce9178", # Orange
-    Token.Literal.Number: "#b5cea8", # Light Green
-    Token.Comment: "#6a9955",        # Green
+    Token.Literal.String: "#ce9178",
+    Token.Literal.Number: "#b5cea8",
+    Token.Comment: "#6a9955",
     Token.Comment.Single: "#6a9955",
     Token.Comment.Multiline: "#6a9955",
     Token.Operator: "#d4d4d4",
@@ -40,59 +40,55 @@ class SQLMaskerGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("SQL Masker GUI")
-        self.root.geometry("1100x750")
+        self.root.geometry("1200x850")
         self.root.configure(bg=BG_COLOR)
         
-        # Start fully expanded (maximized)
         try:
             self.root.state('zoomed')
         except:
             pass
         
-        # Apply dark title bar (Windows only)
         self.apply_dark_title_bar()
         
         self.mapping = {}
         self.reverse_mapping = {}
         self.debounce_timer = None
         self.is_syncing = False
-        self.last_focused = "left"
+        self.last_focused = "left_sql"
         self.lexer = lexers.SqlLexer()
         
         self.setup_styles()
         self.create_widgets()
-        self.setup_tags(self.left_text)
-        self.setup_tags(self.right_text)
         
-        # Center the sash after the window is drawn
-        self.root.after(100, self.center_sash)
+        # Setup tags for all text widgets
+        for w in [self.left_sql_text, self.right_sql_text, self.left_misc_text, self.right_misc_text]:
+            self.setup_tags(w)
+        
+        self.root.after(100, self.center_sashes)
 
     def apply_dark_title_bar(self):
-        """Try to set the title bar to dark mode on Windows."""
         try:
             self.root.update()
-            # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Windows 11) or 19 (Windows 10)
-            # We try 20 first, as it covers modern Win10/11
             hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
             value = ctypes.c_int(1)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), 4)
         except Exception:
             pass
 
-    def center_sash(self):
-        """Places the divider exactly in the middle."""
-        width = self.paned_window.winfo_width()
-        self.paned_window.sash_place(0, width // 2, 0)
+    def center_sashes(self):
+        width = self.main_paned.winfo_width()
+        height = self.main_paned.winfo_height()
+        # Horizontal sashes
+        self.top_paned.sash_place(0, width // 2, 0)
+        self.bottom_paned.sash_place(0, width // 2, 0)
+        # Vertical sash
+        self.main_paned.sash_place(0, 0, height // 2)
 
     def setup_styles(self):
         style = ttk.Style()
         style.theme_use('clam')
-        
         style.configure("TFrame", background=HEADER_BG)
         style.configure("TLabel", background=HEADER_BG, foreground=FG_COLOR, font=("Segoe UI", 10))
-        style.configure("Header.TLabel", font=("Segoe UI", 11, "bold"))
-        style.configure("Status.TLabel", background=BG_COLOR, foreground="#999999", font=("Segoe UI", 9))
-        
         self.root.option_add("*TCombobox*Listbox.background", TEXT_BG)
         self.root.option_add("*TCombobox*Listbox.foreground", FG_COLOR)
         self.root.option_add("*TCombobox*Listbox.selectBackground", HIGHLIGHT_BG)
@@ -118,7 +114,7 @@ class SQLMaskerGUI:
         self.dialect_menu["menu"].config(bg=BTN_BG, fg=BTN_FG, tearoff=0)
         self.dialect_menu.pack(side=tk.LEFT, padx=5)
 
-        self.format_btn = tk.Button(self.toolbar, text="Format Current", command=self.format_active,
+        self.format_btn = tk.Button(self.toolbar, text="Format Current SQL", command=self.format_active_sql,
                                    bg=BTN_BG, fg=BTN_FG, activebackground="#404040", 
                                    activeforeground=BTN_FG, relief=tk.FLAT, padx=10)
         self.format_btn.pack(side=tk.LEFT, padx=20, pady=5)
@@ -129,55 +125,65 @@ class SQLMaskerGUI:
                                   anchor=tk.W, padx=10, pady=2)
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
 
-        # Main content
-        self.paned_window = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, bg=BG_COLOR, 
-                                          sashwidth=4, bd=0, handlesize=0)
-        self.paned_window.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        # Main Vertical PanedWindow
+        self.main_paned = tk.PanedWindow(self.root, orient=tk.VERTICAL, bg=BG_COLOR, sashwidth=4, bd=0)
+        self.main_paned.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        # Top Section: SQL
+        self.top_paned = tk.PanedWindow(self.main_paned, orient=tk.HORIZONTAL, bg=BG_COLOR, sashwidth=4, bd=0)
+        self.main_paned.add(self.top_paned)
+
+        # Left SQL
+        self.left_sql_frame = self.create_text_frame(self.top_paned, "Unmasked SQL (Proprietary)", "left_sql")
+        self.left_sql_text = self.left_sql_frame.text
+        self.top_paned.add(self.left_sql_frame)
+
+        # Right SQL
+        self.right_sql_frame = self.create_text_frame(self.top_paned, "Masked SQL (Generic)", "right_sql")
+        self.right_sql_text = self.right_sql_frame.text
+        self.top_paned.add(self.right_sql_frame)
+
+        # Bottom Section: Misc (Simple Replace)
+        self.bottom_paned = tk.PanedWindow(self.main_paned, orient=tk.HORIZONTAL, bg=BG_COLOR, sashwidth=4, bd=0)
+        self.main_paned.add(self.bottom_paned)
+
+        # Left Misc
+        self.left_misc_frame = self.create_text_frame(self.bottom_paned, "Unmasked Misc (Text/Errors)", "left_misc")
+        self.left_misc_text = self.left_misc_frame.text
+        self.bottom_paned.add(self.left_misc_frame)
+
+        # Right Misc
+        self.right_misc_frame = self.create_text_frame(self.bottom_paned, "Masked Misc (Text/Errors)", "right_misc")
+        self.right_misc_text = self.right_misc_frame.text
+        self.bottom_paned.add(self.right_misc_frame)
+
+    def create_text_frame(self, parent, label_text, side_id):
+        frame = tk.Frame(parent, bg=BG_COLOR)
+        label = tk.Label(frame, text=label_text, bg=BG_COLOR, fg=FG_COLOR, font=("Segoe UI", 10, "bold"))
+        label.pack(pady=(0, 5))
         
-        # Left side: Unmasked
-        self.left_frame = tk.Frame(self.paned_window, bg=BG_COLOR)
-        self.left_label = tk.Label(self.left_frame, text="Unmasked SQL (Proprietary)", 
-                                  bg=BG_COLOR, fg=FG_COLOR, font=("Segoe UI", 10, "bold"))
-        self.left_label.pack(pady=(0, 5))
+        text = tk.Text(frame, undo=True, wrap=tk.NONE, 
+                      bg=TEXT_BG, fg=FG_COLOR, insertbackground=FG_COLOR,
+                      selectbackground=HIGHLIGHT_BG, font=("Consolas", 11),
+                      bd=0, padx=10, pady=10)
+        text.pack(fill=tk.BOTH, expand=True)
         
-        self.left_text = tk.Text(self.left_frame, undo=True, wrap=tk.NONE, 
-                                bg=TEXT_BG, fg=FG_COLOR, insertbackground=FG_COLOR,
-                                selectbackground=HIGHLIGHT_BG, font=("Consolas", 11),
-                                bd=0, padx=10, pady=10)
-        self.left_text.pack(fill=tk.BOTH, expand=True)
-        self.paned_window.add(self.left_frame)
+        text.bind("<<Modified>>", lambda e: self.on_text_modified(side_id))
+        text.bind("<FocusIn>", lambda e: self.set_last_focused(side_id))
         
-        # Right side: Masked
-        self.right_frame = tk.Frame(self.paned_window, bg=BG_COLOR)
-        self.right_label = tk.Label(self.right_frame, text="Masked SQL (Generic)", 
-                                   bg=BG_COLOR, fg=FG_COLOR, font=("Segoe UI", 10, "bold"))
-        self.right_label.pack(pady=(0, 5))
-        
-        self.right_text = tk.Text(self.right_frame, undo=True, wrap=tk.NONE, 
-                                 bg=TEXT_BG, fg=FG_COLOR, insertbackground=FG_COLOR,
-                                 selectbackground=HIGHLIGHT_BG, font=("Consolas", 11),
-                                 bd=0, padx=10, pady=10)
-        self.right_text.pack(fill=tk.BOTH, expand=True)
-        self.paned_window.add(self.right_frame)
-        
-        # Bindings
-        self.left_text.bind("<<Modified>>", lambda e: self.on_text_modified("left"))
-        self.right_text.bind("<<Modified>>", lambda e: self.on_text_modified("right"))
-        self.left_text.bind("<FocusIn>", lambda e: self.set_last_focused("left"))
-        self.right_text.bind("<FocusIn>", lambda e: self.set_last_focused("right"))
+        frame.text = text
+        return frame
 
     def setup_tags(self, text_widget):
         for token, color in TOKEN_COLORS.items():
-            tag_name = str(token)
-            text_widget.tag_configure(tag_name, foreground=color)
+            text_widget.tag_configure(str(token), foreground=color)
 
-    def apply_highlighting(self, side):
-        text_widget = self.left_text if side == "left" else self.right_text
+    def apply_highlighting(self, side_id):
+        text_widget = self.get_widget_by_id(side_id)
         content = text_widget.get("1.0", tk.END)
-        
         for token in TOKEN_COLORS.keys():
             text_widget.tag_remove(str(token), "1.0", tk.END)
-            
+        
         row = 1
         col = 0
         for ttype, value in lex(content, self.lexer):
@@ -192,79 +198,87 @@ class SQLMaskerGUI:
             lines = value.split('\n')
             for i, line in enumerate(lines):
                 if match_type:
-                    start_pos = f"{row}.{col}"
-                    end_pos = f"{row}.{col + len(line)}"
-                    text_widget.tag_add(str(match_type), start_pos, end_pos)
-                
+                    text_widget.tag_add(str(match_type), f"{row}.{col}", f"{row}.{col + len(line)}")
                 if i < len(lines) - 1:
                     row += 1
                     col = 0
                 else:
                     col += len(line)
 
-    def set_last_focused(self, side):
-        self.last_focused = side
+    def get_widget_by_id(self, side_id):
+        return {
+            "left_sql": self.left_sql_text,
+            "right_sql": self.right_sql_text,
+            "left_misc": self.left_misc_text,
+            "right_misc": self.right_misc_text
+        }[side_id]
+
+    def set_last_focused(self, side_id):
+        self.last_focused = side_id
 
     def on_dialect_change(self, *args):
-        self.trigger_sync("left")
+        self.trigger_sync("left_sql")
 
     def load_mapping(self):
         file_path = filedialog.askopenfilename(filetypes=[("JSON files", "*.json")])
-        if not file_path:
-            return
+        if not file_path: return
         try:
             with open(file_path, 'r') as f:
                 data = json.load(f)
                 self.mapping = {str(k).lower(): str(v) for k, v in data.items()}
                 self.reverse_mapping = {str(v).lower(): str(k) for k, v in self.mapping.items() if v}
             self.status_var.set(f"Loaded mapping with {len(self.mapping)} entries.")
-            self.trigger_sync("left")
+            self.trigger_sync("left_sql")
+            self.trigger_sync("left_misc")
         except Exception as e:
             messagebox.showerror("Error", f"Failed to load mapping: {e}")
 
-    def on_text_modified(self, side):
-        widget = self.left_text if side == "left" else self.right_text
+    def on_text_modified(self, side_id):
+        widget = self.get_widget_by_id(side_id)
         if widget.edit_modified():
             if not self.is_syncing:
-                self.trigger_sync(side)
+                self.trigger_sync(side_id)
             widget.edit_modified(False)
 
-    def trigger_sync(self, source_side):
+    def trigger_sync(self, source_id):
         if self.debounce_timer:
             self.root.after_cancel(self.debounce_timer)
-        self.debounce_timer = self.root.after(300, lambda: self.perform_sync(source_side))
+        self.debounce_timer = self.root.after(300, lambda: self.perform_sync(source_id))
 
-    def format_active(self):
-        side = self.last_focused
-        widget = self.left_text if side == "left" else self.right_text
+    def format_active_sql(self):
+        if "sql" not in self.last_focused: return
+        widget = self.get_widget_by_id(self.last_focused)
         content = widget.get("1.0", tk.END).strip()
         if not content: return
-            
         try:
             dialect = self.dialect_var.get()
             if dialect == "None": dialect = None
             formatted = sql_masker.mask_sql(content, {}, dialect=dialect, pretty=True)
-            
             self.is_syncing = True
             widget.delete("1.0", tk.END)
             widget.insert("1.0", formatted)
-            self.apply_highlighting(side)
+            self.apply_highlighting(self.last_focused)
             widget.edit_modified(False)
             self.is_syncing = False
-            self.status_var.set("Formatted current side")
         except Exception as e:
             self.status_var.set(f"Format error: {str(e)}")
 
-    def perform_sync(self, source_side):
+    def perform_sync(self, source_id):
         if self.is_syncing: return
         
-        source_widget = self.left_text if source_side == "left" else self.right_text
-        target_widget = self.right_text if source_side == "left" else self.left_text
-        active_map = self.mapping if source_side == "left" else self.reverse_mapping
-        target_side = "right" if source_side == "left" else "left"
+        is_sql = "sql" in source_id
+        source_widget = self.get_widget_by_id(source_id)
         
+        if is_sql:
+            target_id = "right_sql" if "left" in source_id else "left_sql"
+            active_map = self.mapping if "left" in source_id else self.reverse_mapping
+        else:
+            target_id = "right_misc" if "left" in source_id else "left_misc"
+            active_map = self.mapping if "left" in source_id else self.reverse_mapping
+
+        target_widget = self.get_widget_by_id(target_id)
         content = source_widget.get("1.0", tk.END).strip()
-        self.apply_highlighting(source_side)
+        self.apply_highlighting(source_id)
         
         if not content:
             self.is_syncing = True
@@ -273,25 +287,21 @@ class SQLMaskerGUI:
             self.is_syncing = False
             return
 
-        if not active_map and source_side == "left":
-            return
+        if not active_map and "left" in source_id: return
 
         self.is_syncing = True
-        self.status_var.set("Processing...")
-        self.root.update_idletasks()
-        
         try:
-            dialect = self.dialect_var.get()
-            if dialect == "None": dialect = None
-            processed = sql_masker.mask_sql(content, active_map, dialect=dialect, pretty=True)
+            if is_sql:
+                dialect = self.dialect_var.get()
+                if dialect == "None": dialect = None
+                processed = sql_masker.mask_sql(content, active_map, dialect=dialect, pretty=True)
+            else:
+                processed = sql_masker.simple_replace(content, active_map)
             
             target_widget.delete("1.0", tk.END)
             target_widget.insert("1.0", processed)
-            self.apply_highlighting(target_side)
+            self.apply_highlighting(target_id)
             target_widget.edit_modified(False)
-            self.status_var.set("Ready")
-        except sqlglot.errors.ParseError:
-            self.status_var.set("Parsing error (incomplete SQL)...")
         except Exception as e:
             self.status_var.set(f"Error: {str(e)}")
         finally:
@@ -299,9 +309,7 @@ class SQLMaskerGUI:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    try:
-        root.option_add("*Font", "{Segoe UI} 10")
-    except:
-        pass
+    try: root.option_add("*Font", "{Segoe UI} 10")
+    except: pass
     app = SQLMaskerGUI(root)
     root.mainloop()

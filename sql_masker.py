@@ -53,6 +53,27 @@ def mask_sql(sql_content, active_map, dialect=None, pretty=False):
             
     return ";\n\n".join(transformed_statements) + ";"
 
+import re
+
+def simple_replace(text, active_map):
+    """Performs simple string replacement using word boundaries for non-SQL text."""
+    if not active_map:
+        return text
+    
+    # Sort keys by length descending to prevent partial matches (e.g., 'id' before 'identity')
+    # although \b should handle most of this, it's safer.
+    sorted_keys = sorted(active_map.keys(), key=len, reverse=True)
+    
+    # Create a regex pattern that matches any of the keys with word boundaries
+    # We use a lambda to look up the replacement in the active_map
+    pattern = re.compile(r'\b(' + '|'.join(re.escape(k) for k in sorted_keys) + r')\b', re.IGNORECASE)
+    
+    def replace_func(match):
+        key = match.group(0).lower()
+        return active_map.get(key, match.group(0))
+
+    return pattern.sub(replace_func, text)
+
 def main():
     parser = argparse.ArgumentParser(description="2-Way SQL Obfuscator and Mapping Generator.")
     parser.add_argument("sql_file", help="Path to the SQL file to process.")
