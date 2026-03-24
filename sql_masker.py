@@ -29,7 +29,7 @@ def generate_blank_mapping(sql_content, dialect=None):
     # Create a dictionary with empty strings as values
     return {name: "" for name in sorted(unique_identifiers)}
 
-def mask_sql(sql_content, active_map, dialect=None):
+def mask_sql(sql_content, active_map, dialect=None, pretty=False):
     """Parses SQL into an AST, transforms identifiers, and outputs the new SQL."""
     def transform_node(node):
         # We only care about Identifiers (tables, columns, aliases)
@@ -49,7 +49,7 @@ def mask_sql(sql_content, active_map, dialect=None):
     for stmt in statements:
         if stmt:
             transformed_stmt = stmt.transform(transform_node)
-            transformed_statements.append(transformed_stmt.sql(dialect=dialect))
+            transformed_statements.append(transformed_stmt.sql(dialect=dialect, pretty=pretty))
             
     return ";\n\n".join(transformed_statements) + ";"
 
