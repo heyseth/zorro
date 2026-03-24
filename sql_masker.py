@@ -43,11 +43,16 @@ def get_llm_suggestions_remote(mapping_dict, model="qwen3.5:9b", url="http://loc
     """Feeds the blank mapping to a remote LLM API (Ollama or OpenAI compatible)."""
     prompt = (
         "You are a SQL schema anonymizer. I will provide a JSON object where keys are original SQL identifiers "
-        "and values are empty strings. Your task is to generate sanitized, generic names for each identifier "
-        "that preserve information about the data type or purpose but are different from the original values. "
-        "For example, 'user_id' -> 'customer_ref', 'created_at' -> 'timestamp_val', 'total_amount' -> 'numeric_measure'. "
-        "Output ONLY the complete JSON object with the new values, no other text."
-        "\n\nOriginal Identifiers:\n" + json.dumps(mapping_dict, indent=2)
+        "and values are empty strings. Your task is to return the SAME JSON object, but fill in the values "
+        "with generic, sanitized names.\n\n"
+        "RULES:\n"
+        "1. KEEP THE KEYS EXACTLY THE SAME. Do not rename the keys.\n"
+        "2. Only update the empty string VALUES.\n"
+        "3. DO NOT use the original name or any identifiable part of it in the new value.\n"
+        "4. Use generic prefixes: 'ref_' for IDs, 'val_' for measures, 'attr_' for strings, 'ts_' for dates.\n"
+        "5. For short aliases (like 'c' or 'z'), use 'tbl_alias_1', 'tbl_alias_2'.\n"
+        "6. Output ONLY the complete JSON object, no other text.\n\n"
+        "Input Identifiers:\n" + json.dumps(mapping_dict, indent=2)
     )
     
     is_ollama = "/api/generate" in url
@@ -103,9 +108,17 @@ def get_llm_suggestions_local(mapping_dict, repo_id="unsloth/Qwen3.5-9B-GGUF", f
                 )
         
         prompt = (
-            "You are a SQL schema anonymizer. Generate sanitized, generic names for these SQL identifiers. "
-            "Output ONLY the JSON object.\n\n"
-            f"Identifiers: {json.dumps(mapping_dict)}"
+            "You are a SQL schema anonymizer. I will provide a JSON object where keys are original SQL identifiers "
+            "and values are empty strings. Your task is to return the SAME JSON object, but fill in the values "
+            "with generic, sanitized names.\n\n"
+            "RULES:\n"
+            "1. KEEP THE KEYS EXACTLY THE SAME. Do not rename the keys.\n"
+            "2. Only update the empty string VALUES.\n"
+            "3. DO NOT use the original name or any identifiable part of it in the new value.\n"
+            "4. Use generic prefixes: 'ref_' for IDs, 'val_' for measures, 'attr_' for strings, 'ts_' for dates.\n"
+            "5. For short aliases (like 'c' or 'z'), use 'tbl_alias_1', 'tbl_alias_2'.\n"
+            "6. Output ONLY the complete JSON object, no other text.\n\n"
+            f"Input Identifiers: {json.dumps(mapping_dict)}"
         )
         
         response = llm.create_chat_completion(
