@@ -5,6 +5,7 @@ import sql_masker
 import sqlglot
 from pygments import lexers, lex
 from pygments.token import Token
+import ctypes
 
 # --- Dark Mode Colors ---
 BG_COLOR = "#1e1e1e"
@@ -38,9 +39,18 @@ TOKEN_COLORS = {
 class SQLMaskerGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("SQL Masker GUI - Dark Mode")
+        self.root.title("SQL Masker GUI")
         self.root.geometry("1100x750")
         self.root.configure(bg=BG_COLOR)
+        
+        # Start fully expanded (maximized)
+        try:
+            self.root.state('zoomed')
+        except:
+            pass
+        
+        # Apply dark title bar (Windows only)
+        self.apply_dark_title_bar()
         
         self.mapping = {}
         self.reverse_mapping = {}
@@ -53,18 +63,36 @@ class SQLMaskerGUI:
         self.create_widgets()
         self.setup_tags(self.left_text)
         self.setup_tags(self.right_text)
+        
+        # Center the sash after the window is drawn
+        self.root.after(100, self.center_sash)
+
+    def apply_dark_title_bar(self):
+        """Try to set the title bar to dark mode on Windows."""
+        try:
+            self.root.update()
+            # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Windows 11) or 19 (Windows 10)
+            # We try 20 first, as it covers modern Win10/11
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            value = ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), 4)
+        except Exception:
+            pass
+
+    def center_sash(self):
+        """Places the divider exactly in the middle."""
+        width = self.paned_window.winfo_width()
+        self.paned_window.sash_place(0, width // 2, 0)
 
     def setup_styles(self):
         style = ttk.Style()
         style.theme_use('clam')
         
-        # Configure general styles
         style.configure("TFrame", background=HEADER_BG)
         style.configure("TLabel", background=HEADER_BG, foreground=FG_COLOR, font=("Segoe UI", 10))
         style.configure("Header.TLabel", font=("Segoe UI", 11, "bold"))
         style.configure("Status.TLabel", background=BG_COLOR, foreground="#999999", font=("Segoe UI", 9))
         
-        # Configure OptionMenu style (limited in standard tkinter, but we can try)
         self.root.option_add("*TCombobox*Listbox.background", TEXT_BG)
         self.root.option_add("*TCombobox*Listbox.foreground", FG_COLOR)
         self.root.option_add("*TCombobox*Listbox.selectBackground", HIGHLIGHT_BG)
@@ -103,7 +131,7 @@ class SQLMaskerGUI:
 
         # Main content
         self.paned_window = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, bg=BG_COLOR, 
-                                          sashwidth=4, bd=0)
+                                          sashwidth=4, bd=0, handlesize=0)
         self.paned_window.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
         # Left side: Unmasked
@@ -147,15 +175,12 @@ class SQLMaskerGUI:
         text_widget = self.left_text if side == "left" else self.right_text
         content = text_widget.get("1.0", tk.END)
         
-        # Clear existing tags
         for token in TOKEN_COLORS.keys():
             text_widget.tag_remove(str(token), "1.0", tk.END)
             
-        # Apply new tags based on lexer
         row = 1
         col = 0
         for ttype, value in lex(content, self.lexer):
-            # Find the best matching token type in our color map
             match_type = None
             temp_type = ttype
             while temp_type is not Token:
@@ -164,7 +189,6 @@ class SQLMaskerGUI:
                     break
                 temp_type = temp_type.parent
             
-            # Calculate start and end positions
             lines = value.split('\n')
             for i, line in enumerate(lines):
                 if match_type:
@@ -240,8 +264,6 @@ class SQLMaskerGUI:
         target_side = "right" if source_side == "left" else "left"
         
         content = source_widget.get("1.0", tk.END).strip()
-        
-        # Always highlight source, even if mapping not loaded
         self.apply_highlighting(source_side)
         
         if not content:
@@ -252,7 +274,6 @@ class SQLMaskerGUI:
             return
 
         if not active_map and source_side == "left":
-            # If no mapping, we still highlight but don't mirror (unless just formatting)
             return
 
         self.is_syncing = True
@@ -278,9 +299,7 @@ class SQLMaskerGUI:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    # Attempt to set a modern font if available
     try:
-        # Quote the font name to handle spaces for Tcl
         root.option_add("*Font", "{Segoe UI} 10")
     except:
         pass
