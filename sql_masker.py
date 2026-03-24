@@ -2,8 +2,18 @@ import argparse
 import json
 import sys
 import os
+import re
+import requests
 import sqlglot
 from sqlglot.expressions import Identifier
+
+# Local LLM Imports (optional if not using local mode)
+try:
+    from llama_cpp import Llama
+    from huggingface_hub import hf_hub_download
+    HAS_LOCAL_LLM = True
+except ImportError:
+    HAS_LOCAL_LLM = False
 
 def load_mapping(map_file_path, reverse=False):
     """Loads the JSON mapping and optionally reverses it for unmasking."""
@@ -28,6 +38,77 @@ def generate_blank_mapping(sql_content, dialect=None):
                 
     # Create a dictionary with empty strings as values
     return {name: "" for name in sorted(unique_identifiers)}
+
+def get_llm_suggestions_remote(mapping_dict, model="qwen3.5:9b", url="http://localhost:11434/api/generate"):
+    """Feeds the blank mapping to a remote LLM API (Ollama or OpenAI compatible)."""
+    prompt = (
+        "You are a SQL schema anonymizer. I will provide a JSON object where keys are original SQL identifiers "
+        "and values are empty strings. Your task is to generate sanitized, generic names for each identifier "
+        "that preserve information about the data type or purpose but are different from the original values. "
+        "For example, 'user_id' -> 'customer_ref', 'created_at' -> 'timestamp_val', 'total_amount' -> 'numeric_measure'. "
+        "Output ONLY the complete JSON object with the new values, no other text."
+        "\n\nOriginal Identifiers:\n" + json.dumps(mapping_dict, indent=2)
+    )
+    
+    is_ollama = "/api/generate" in url
+    payload = {
+        "model": model,
+        "prompt": prompt if is_ollama else None,
+        "stream": False,
+        "format": "json" if is_ollama else None
+    }
+    
+    if not is_ollama:
+        payload.update({
+            "messages": [{"role": "user", "content": prompt}],
+            "response_format": {"type": "json_object"}
+        })
+
+    try:
+        response = requests.post(url, json=payload, timeout=120)
+        response.raise_for_status()
+        result = response.json()
+        llm_output = result.get("response", "") if is_ollama else result.get("choices", [{}])[0].get("message", {}).get("content", "")
+        
+        json_match = re.search(r'\{.*\}', llm_output, re.DOTALL)
+        if json_match: llm_output = json_match.group(0)
+            
+        return json.loads(llm_output)
+    except Exception as e:
+        print(f"Warning: Failed to get remote LLM suggestions: {e}", file=sys.stderr)
+        return mapping_dict
+
+def get_llm_suggestions_local(mapping_dict, repo_id="Qwen/Qwen3.5-9B-GGUF", filename="Qwen3.5-9B-Q4_K_M.gguf"):
+    """Downloads (if missing) and runs Qwen 3.5 9B locally using llama-cpp."""
+    if not HAS_LOCAL_LLM:
+        print("Error: llama-cpp-python or huggingface-hub not installed. Use 'pip install llama-cpp-python huggingface-hub'.", file=sys.stderr)
+        return mapping_dict
+
+    try:
+        print(f"Loading local model {filename} from {repo_id}...")
+        model_path = hf_hub_download(repo_id=repo_id, filename=filename)
+        
+        llm = Llama(model_path=model_path, n_ctx=2048, verbose=False)
+        
+        prompt = (
+            "You are a SQL schema anonymizer. Generate sanitized, generic names for these SQL identifiers. "
+            "Output ONLY the JSON object.\n\n"
+            f"Identifiers: {json.dumps(mapping_dict)}"
+        )
+        
+        response = llm.create_chat_completion(
+            messages=[
+                {"role": "system", "content": "You are a helpful assistant that outputs ONLY valid JSON."},
+                {"role": "user", "content": prompt}
+            ],
+            response_format={"type": "json_object"}
+        )
+        
+        llm_output = response["choices"][0]["message"]["content"]
+        return json.loads(llm_output)
+    except Exception as e:
+        print(f"Warning: Local LLM failed: {e}", file=sys.stderr)
+        return mapping_dict
 
 def mask_sql(sql_content, active_map, dialect=None, pretty=False):
     """Parses SQL into an AST, transforms identifiers, and outputs the new SQL."""
@@ -83,10 +164,13 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--mask", action="store_true", help="Forward pass: Proprietary -> Generic")
     group.add_argument("--unmask", action="store_true", help="Reverse pass: Generic -> Proprietary")
-    group.add_argument("--map", action="store_true", help="Scrape SQL and generate a blank mapping.json")
+    group.add_argument("--map", action="store_true", help="Scrape SQL and generate a mapping with LLM suggestions.")
     
     parser.add_argument("--dialect", default=None, help="Specify SQL dialect (e.g., postgres, snowflake, bigquery).")
     parser.add_argument("--output", default=None, help="Path to save output. Defaults vary based on the action.")
+    parser.add_argument("--model", default="qwen3.5:9b", help="Remote LLM model name (default: qwen3.5:9b).")
+    parser.add_argument("--llm-url", default="http://localhost:11434/api/generate", help="Remote LLM API URL (default: Ollama on localhost).")
+    parser.add_argument("--local", action="store_true", help="Use embedded llama-cpp engine instead of remote API (will download model if missing).")
     
     args = parser.parse_args()
 
@@ -98,7 +182,7 @@ def main():
         print(f"Error: SQL file '{args.sql_file}' not found.", file=sys.stderr)
         sys.exit(1)
 
-    # ACTION 1: Generate Blank Mapping
+    # ACTION 1: Generate Blank Mapping and Feed to LLM
     if args.map:
         try:
             mapping_dict = generate_blank_mapping(sql_content, dialect=args.dialect)
@@ -106,9 +190,23 @@ def main():
             # Determine output filename for the JSON map
             output_file = args.output if args.output else (args.map_file if args.map_file else "blank_mapping.json")
             
+            # First, save the blank template just in case
             with open(output_file, 'w') as f:
                 json.dump(mapping_dict, f, indent=4)
-            print(f"Success: Blank mapping template with {len(mapping_dict)} identifiers saved to '{output_file}'")
+            print(f"Generated blank mapping with {len(mapping_dict)} identifiers.")
+            
+            # Now, feed to LLM
+            if args.local:
+                print("Running local LLM engine (this may take a while if model needs to be downloaded)...")
+                llm_mapping = get_llm_suggestions_local(mapping_dict)
+            else:
+                print(f"Feeding to remote LLM ({args.model}) at {args.llm_url}...")
+                llm_mapping = get_llm_suggestions_remote(mapping_dict, model=args.model, url=args.llm_url)
+            
+            # Overwrite with LLM suggestions
+            with open(output_file, 'w') as f:
+                json.dump(llm_mapping, f, indent=4)
+            print(f"Success: Mapping with LLM suggestions saved to '{output_file}'")
             sys.exit(0)
         except sqlglot.errors.ParseError as e:
             print(f"SQL Parsing Error during scraping: {e}", file=sys.stderr)
