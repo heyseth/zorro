@@ -114,8 +114,8 @@ class SQLMaskerGUI:
         dialects = ["None", "postgres", "snowflake", "bigquery", "mysql", "oracle", "sqlite", "tsql"]
         self.dialect_menu = tk.OptionMenu(self.toolbar, self.dialect_var, *dialects, command=self.on_dialect_change)
         self.dialect_menu.config(bg=BTN_BG, fg=BTN_FG, activebackground=BTN_BG, activeforeground=BTN_FG, 
-                                 relief=tk.FLAT, highlightthickness=0)
-        self.dialect_menu["menu"].config(bg=BTN_BG, fg=BTN_FG)
+                                 relief=tk.FLAT, highlightthickness=0, indicatoron=0)
+        self.dialect_menu["menu"].config(bg=BTN_BG, fg=BTN_FG, tearoff=0)
         self.dialect_menu.pack(side=tk.LEFT, padx=5)
 
         self.format_btn = tk.Button(self.toolbar, text="Format Current", command=self.format_active,
