@@ -6,6 +6,7 @@ import sqlglot
 from pygments import lexers, lex
 from pygments.token import Token
 import ctypes
+import os
 
 # --- Dark Mode Colors ---
 BG_COLOR = "#1e1e1e"
@@ -26,6 +27,7 @@ TOKEN_COLORS = {
     Token.Name.Builtin: "#dcdcaa",
     Token.Name.Function: "#dcdcaa",
     Token.Name.Variable: "#9cdcfe",
+    Token.Name.Tag: "#569cd6", # Added for JSON keys
     Token.Literal.String: "#ce9178",
     Token.Literal.Number: "#b5cea8",
     Token.Comment: "#6a9955",
@@ -34,6 +36,7 @@ TOKEN_COLORS = {
     Token.Operator: "#d4d4d4",
     Token.Punctuation: "#d4d4d4",
     Token.Text: "#d4d4d4",
+    Token.Literal.String.Double: "#ce9178", # Added for JSON strings
 }
 
 class SQLMaskerGUI:
@@ -52,17 +55,19 @@ class SQLMaskerGUI:
         
         self.mapping = {}
         self.reverse_mapping = {}
+        self.mapping_file_path = None
         self.debounce_timer = None
         self.is_syncing = False
         self.is_syncing_scroll = False
         self.last_focused = "left_sql"
-        self.lexer = lexers.SqlLexer()
+        self.sql_lexer = lexers.SqlLexer()
+        self.json_lexer = lexers.JsonLexer()
         
         self.setup_styles()
         self.create_widgets()
         
         # Setup tags for all text widgets
-        for w in [self.left_sql_text, self.right_sql_text, self.left_misc_text, self.right_misc_text]:
+        for w in [self.left_sql_text, self.right_sql_text, self.left_misc_text, self.right_misc_text, self.mapping_text]:
             self.setup_tags(w)
         
         self.root.after(100, self.center_sashes)
@@ -103,6 +108,11 @@ class SQLMaskerGUI:
                                  bg=ACCENT_COLOR, fg=BTN_FG, activebackground="#005a9e", 
                                  activeforeground=BTN_FG, relief=tk.FLAT, padx=10)
         self.load_btn.pack(side=tk.LEFT, padx=10, pady=5)
+
+        self.edit_mapping_btn = tk.Button(self.toolbar, text="Edit mappings", command=self.toggle_mapping_editor,
+                                         bg=BTN_BG, fg=BTN_FG, activebackground="#404040", 
+                                         activeforeground=BTN_FG, relief=tk.FLAT, padx=10)
+        self.edit_mapping_btn.pack(side=tk.LEFT, padx=5, pady=5)
         
         self.dialect_label = tk.Label(self.toolbar, text="Dialect:", bg=HEADER_BG, fg=FG_COLOR)
         self.dialect_label.pack(side=tk.LEFT, padx=(20, 5))
@@ -126,7 +136,7 @@ class SQLMaskerGUI:
                                   anchor=tk.W, padx=10, pady=2)
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
 
-        # Main Vertical PanedWindow
+        # Main Vertical PanedWindow (SQL & Misc view)
         self.main_paned = tk.PanedWindow(self.root, orient=tk.VERTICAL, bg=BG_COLOR, sashwidth=4, bd=0)
         self.main_paned.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
@@ -158,11 +168,60 @@ class SQLMaskerGUI:
         self.right_misc_text = self.right_misc_frame.text
         self.bottom_paned.add(self.right_misc_frame)
 
+        # Mapping Editor View (Initially hidden)
+        self.mapping_editor_frame = tk.Frame(self.root, bg=BG_COLOR)
+        label = tk.Label(self.mapping_editor_frame, text="Edit mapping.json", bg=BG_COLOR, fg=FG_COLOR, font=("Segoe UI", 10, "bold"))
+        label.pack(pady=(0, 5))
+        
+        self.mapping_text = tk.Text(self.mapping_editor_frame, undo=True, wrap=tk.NONE, 
+                                  bg=TEXT_BG, fg=FG_COLOR, insertbackground=FG_COLOR,
+                                  selectbackground=HIGHLIGHT_BG, font=("Consolas", 11),
+                                  bd=0, padx=10, pady=10)
+        self.mapping_text.pack(fill=tk.BOTH, expand=True)
+        self.mapping_text.bind("<<Modified>>", lambda e: self.on_mapping_modified())
+        
         # Bind sync scrolling
         for side in ["left_sql", "right_sql", "left_misc", "right_misc"]:
             w = self.get_widget_by_id(side)
             w.config(yscrollcommand=lambda *args, s=side: self.sync_scroll(s, "y", *args))
             w.config(xscrollcommand=lambda *args, s=side: self.sync_scroll(s, "x", *args))
+
+    def toggle_mapping_editor(self):
+        if self.mapping_editor_frame.winfo_viewable():
+            # If there's a pending save, do it now
+            if self.debounce_timer:
+                self.root.after_cancel(self.debounce_timer)
+                self.debounce_timer = None
+                self.perform_mapping_save()
+            
+            # Back to main view
+            self.mapping_editor_frame.pack_forget()
+            self.main_paned.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+            self.edit_mapping_btn.config(text="Edit mappings", bg=BTN_BG)
+            
+            # Immediately re-process both views
+            self.perform_sync("left_sql")
+            self.perform_sync("left_misc")
+        else:
+            # Show mapping editor
+            if not self.mapping_file_path:
+                messagebox.showwarning("Warning", "No mapping file loaded.")
+                return
+            
+            self.main_paned.pack_forget()
+            self.mapping_editor_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+            self.edit_mapping_btn.config(text="Back to SQL", bg=ACCENT_COLOR)
+            
+            # Load current content
+            with open(self.mapping_file_path, 'r') as f:
+                content = f.read()
+            
+            self.is_syncing = True
+            self.mapping_text.delete("1.0", tk.END)
+            self.mapping_text.insert("1.0", content)
+            self.apply_highlighting("mapping")
+            self.mapping_text.edit_modified(False)
+            self.is_syncing = False
 
     def sync_scroll(self, side_id, orient, *args):
         if self.is_syncing_scroll or self.is_syncing:
@@ -218,8 +277,6 @@ class SQLMaskerGUI:
         if direction == -1:
             widget.mark_set("insert", "insert -1c wordstart")
         else:
-            # wordend moves to the end of the current word
-            # we then move one char forward to be at the start of the next (or after space)
             widget.mark_set("insert", "insert wordend +1c")
         return "break"
 
@@ -233,9 +290,11 @@ class SQLMaskerGUI:
         for token in TOKEN_COLORS.keys():
             text_widget.tag_remove(str(token), "1.0", tk.END)
         
+        lexer = self.json_lexer if side_id == "mapping" else self.sql_lexer
+        
         row = 1
         col = 0
-        for ttype, value in lex(content, self.lexer):
+        for ttype, value in lex(content, lexer):
             match_type = None
             temp_type = ttype
             while temp_type is not Token:
@@ -259,7 +318,8 @@ class SQLMaskerGUI:
             "left_sql": self.left_sql_text,
             "right_sql": self.right_sql_text,
             "left_misc": self.left_misc_text,
-            "right_misc": self.right_misc_text
+            "right_misc": self.right_misc_text,
+            "mapping": self.mapping_text
         }[side_id]
 
     def set_last_focused(self, side_id):
@@ -271,12 +331,13 @@ class SQLMaskerGUI:
     def load_mapping(self):
         file_path = filedialog.askopenfilename(filetypes=[("JSON files", "*.json")])
         if not file_path: return
+        self.mapping_file_path = file_path
         try:
             with open(file_path, 'r') as f:
                 data = json.load(f)
                 self.mapping = {str(k).lower(): str(v) for k, v in data.items()}
                 self.reverse_mapping = {str(v).lower(): str(k) for k, v in self.mapping.items() if v}
-            self.status_var.set(f"Loaded mapping with {len(self.mapping)} entries.")
+            self.status_var.set(f"Loaded {os.path.basename(file_path)} with {len(self.mapping)} entries.")
             self.trigger_sync("left_sql")
             self.trigger_sync("left_misc")
         except Exception as e:
@@ -288,6 +349,44 @@ class SQLMaskerGUI:
             if not self.is_syncing:
                 self.trigger_sync(side_id)
             widget.edit_modified(False)
+
+    def on_mapping_modified(self):
+        if self.mapping_text.edit_modified():
+            if not self.is_syncing:
+                self.trigger_mapping_save()
+            self.mapping_text.edit_modified(False)
+
+    def trigger_mapping_save(self):
+        if self.debounce_timer:
+            self.root.after_cancel(self.debounce_timer)
+        self.debounce_timer = self.root.after(500, self.perform_mapping_save)
+
+    def perform_mapping_save(self):
+        if not self.mapping_file_path: return
+        content = self.mapping_text.get("1.0", tk.END).strip()
+        if not content: return
+        
+        try:
+            # Validate JSON before saving
+            data = json.loads(content)
+            with open(self.mapping_file_path, 'w') as f:
+                json.dump(data, f, indent=4)
+            
+            # Update internal mapping
+            self.mapping = {str(k).lower(): str(v) for k, v in data.items()}
+            self.reverse_mapping = {str(v).lower(): str(k) for k, v in self.mapping.items() if v}
+            
+            self.apply_highlighting("mapping")
+            self.status_var.set(f"Mapping saved and updated ({len(self.mapping)} entries)")
+            
+            # Re-sync main views if they are visible
+            if self.main_paned.winfo_viewable():
+                self.perform_sync("left_sql")
+                self.perform_sync("left_misc")
+        except json.JSONDecodeError as e:
+            self.status_var.set(f"JSON Error: {str(e)}")
+        except Exception as e:
+            self.status_var.set(f"Save Error: {str(e)}")
 
     def trigger_sync(self, source_id):
         if self.debounce_timer:
