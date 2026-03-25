@@ -54,6 +54,7 @@ class SQLMaskerGUI:
         self.reverse_mapping = {}
         self.debounce_timer = None
         self.is_syncing = False
+        self.is_syncing_scroll = False
         self.last_focused = "left_sql"
         self.lexer = lexers.SqlLexer()
         
@@ -156,6 +157,31 @@ class SQLMaskerGUI:
         self.right_misc_frame = self.create_text_frame(self.bottom_paned, "Masked Misc (Text/Errors)", "right_misc")
         self.right_misc_text = self.right_misc_frame.text
         self.bottom_paned.add(self.right_misc_frame)
+
+        # Bind sync scrolling
+        for side in ["left_sql", "right_sql", "left_misc", "right_misc"]:
+            w = self.get_widget_by_id(side)
+            w.config(yscrollcommand=lambda *args, s=side: self.sync_scroll(s, "y", *args))
+            w.config(xscrollcommand=lambda *args, s=side: self.sync_scroll(s, "x", *args))
+
+    def sync_scroll(self, side_id, orient, *args):
+        if self.is_syncing_scroll or self.is_syncing:
+            return
+        self.is_syncing_scroll = True
+        try:
+            target_id = {
+                "left_sql": "right_sql",
+                "right_sql": "left_sql",
+                "left_misc": "right_misc",
+                "right_misc": "left_misc"
+            }[side_id]
+            target_widget = self.get_widget_by_id(target_id)
+            if orient == "y":
+                target_widget.yview_moveto(args[0])
+            else:
+                target_widget.xview_moveto(args[0])
+        finally:
+            self.is_syncing_scroll = False
 
     def create_text_frame(self, parent, label_text, side_id):
         frame = tk.Frame(parent, bg=BG_COLOR)
